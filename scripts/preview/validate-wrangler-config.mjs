@@ -32,6 +32,12 @@ const previewNamePattern = /^libroo-preview-pr-\d+$/
 const workerNamePattern = /^libroo-pr-\d+$/
 
 const errors = []
+if (!Array.isArray(d1Inventory) || d1Inventory.length > 8) errors.push('D1 inventory outside budget')
+if (config.triggers?.crons?.length) errors.push('Preview schedules are forbidden')
+for (const key of ['ai', 'images', 'browser', 'queues', 'durable_objects', 'vectorize', 'hyperdrive', 'containers', 'workflows', 'services', 'kv_namespaces', 'dispatch_namespaces', 'analytics_engine_datasets']) {
+  const value = config[key]
+  if (value != null && !(Array.isArray(value) && !value.length)) errors.push(`Unbudgeted binding: ${key}`)
+}
 
 if (!workerNamePattern.test(expectedWorkerName)) {
   errors.push(`Worker name is not a preview name: ${expectedWorkerName}`)

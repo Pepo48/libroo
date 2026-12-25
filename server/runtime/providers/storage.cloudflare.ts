@@ -1,3 +1,5 @@
+import { db } from '@nuxthub/db'
+import { reservation } from '../../services/storage-budget.service'
 import { Effect, Layer } from 'effect'
 import { blob } from '@nuxthub/blob'
 import { StorageError, StorageService } from '../../services/storage.service'
@@ -7,6 +9,11 @@ import {
   pathnameForImageContentType,
   UNKNOWN_IMAGE_CONTENT_TYPE
 } from '../../../shared/utils/image-content-type'
+
+async function reserve(...args: Parameters<typeof reservation>) {
+  const rows = await db.all<{ id: number }>(reservation(...args))
+  if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error('Storage budget unavailable')
+}
 
 function toMetadata(result: {
   pathname: string
@@ -31,7 +38,10 @@ async function getCoverUsage(prefix?: string): Promise<StorageUsage> {
   let totalBytes = 0
   let objectCount = 0
 
+  let pages = 0
   do {
+    if (++pages > 32) throw new Error('Storage page limit')
+    await reserve('list')
     const result = await blob.list({ prefix: coverUsagePrefix(prefix), cursor })
     for (const item of result.blobs) {
       if (typeof item.size !== 'number') {
@@ -49,10 +59,13 @@ async function getCoverUsage(prefix?: string): Promise<StorageUsage> {
 export const StorageServiceCloudflareLive = Layer.succeed(StorageService, {
   put: (pathname, data, options) =>
     Effect.tryPromise({
-      try: () => blob.put(pathname, data, {
-        contentType: options?.contentType,
-        prefix: options?.prefix
-      }).then(toMetadata),
+      try: async () => {
+        await reserve('put', data)
+        return blob.put(pathname, data, {
+          contentType: options?.contentType,
+          prefix: options?.prefix
+        }).then(toMetadata)
+      },
       catch: error => new StorageError({
         message: `Failed to put blob: ${error}`,
         operation: 'put'
@@ -61,7 +74,7 @@ export const StorageServiceCloudflareLive = Layer.succeed(StorageService, {
 
   putCoverImage: (pathname, data) =>
     Effect.tryPromise({
-      try: () => {
+      try: async () => {
         const contentType = detectImageContentType(data)
         if (contentType === UNKNOWN_IMAGE_CONTENT_TYPE) {
           throw new StorageError({
@@ -69,6 +82,7 @@ export const StorageServiceCloudflareLive = Layer.succeed(StorageService, {
             operation: 'convertCoverImage'
           })
         }
+        await reserve('put', data)
         return blob.put(pathnameForImageContentType(pathname, contentType), data, {
           contentType
         }).then(toMetadata)
@@ -86,7 +100,10 @@ export const StorageServiceCloudflareLive = Layer.succeed(StorageService, {
 
   get: pathname =>
     Effect.tryPromise({
-      try: () => blob.get(pathname),
+      try: async () => {
+        await reserve('get')
+        return blob.get(pathname)
+      },
       catch: error => new StorageError({
         message: `Failed to get blob: ${error}`,
         operation: 'get'
@@ -105,6 +122,7 @@ export const StorageServiceCloudflareLive = Layer.succeed(StorageService, {
   list: prefix =>
     Effect.tryPromise({
       try: async () => {
+        await reserve('list')
         const results = await blob.list({ prefix })
         return results.blobs.map(toMetadata)
       },

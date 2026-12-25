@@ -19,7 +19,7 @@ concurrency:
 jobs:
   deploy-production:
     name: Deploy production
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.GP_FREE_BUDGET_REVIEWED == 'true'
     runs-on: ubuntu-latest
     environment: production
     defaults:
@@ -188,6 +188,12 @@ jobs:
       - name: Validate production Worker secrets
         run: node scripts/production/worker-secrets.mjs --validate
 
+      - name: Check existing storage budget
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/storage-preflight.mjs
+
       - name: Validate Cloudflare route permissions
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -232,7 +238,7 @@ jobs:
           route_id=""
           trap - EXIT
 
-      - name: Provision production D1 and R2
+      - name: Verify production D1 and R2
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

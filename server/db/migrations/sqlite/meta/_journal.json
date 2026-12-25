@@ -176,6 +176,13 @@
       "when": 1795828791329,
       "tag": "0024_book_original_title",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1798240192294,
+      "tag": "0025_storage_budget",
+      "breakpoints": true
     }
   ]
 }

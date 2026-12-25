@@ -38,6 +38,14 @@ if (configPath) {
 }
 
 if (config) {
+  for (const key of ['ai', 'images', 'browser', 'queues', 'durable_objects', 'vectorize', 'hyperdrive', 'containers', 'workflows', 'services', 'kv_namespaces', 'dispatch_namespaces', 'analytics_engine_datasets']) {
+    const value = config[key]
+    if (value != null && !(Array.isArray(value) && !value.length)) errors.push(`Unbudgeted binding: ${key}`)
+  }
+  const schedules = config.triggers?.crons ?? []
+  if (new Set(schedules).size !== schedules.length || schedules.some(cron => !['*/5 * * * *', '0 3 * * *', '30 3 * * *', '0 4 * * *'].includes(cron))) {
+    errors.push('Unbudgeted cron schedule')
+  }
   if (config.name !== 'libroo-production') {
     errors.push(`Worker config targets ${config.name}, expected libroo-production`)
   }

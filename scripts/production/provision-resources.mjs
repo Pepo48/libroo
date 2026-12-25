@@ -1,7 +1,7 @@
 import { appendFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
-// Only creates missing resources. Never migrates, deletes, or changes existing data.
+// Deployment credentials must never provision missing storage.
 export async function provisionResources(env = process.env, request = fetch) {
   const account = env.CLOUDFLARE_ACCOUNT_ID
   const token = env.CLOUDFLARE_API_TOKEN
@@ -14,18 +14,17 @@ export async function provisionResources(env = process.env, request = fetch) {
     || /^libroo-preview-pr-/.test(bucketName)) {
     throw new Error('Invalid production R2 bucket name.')
   }
-  async function api(path, method = 'GET', body, allowMissing = false) {
+  async function api(path, allowMissing = false) {
     const response = await request(`https://api.cloudflare.com/client/v4/accounts/${account}/${path}`, {
-      method,
+      method: 'GET',
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-      ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(30_000)
     })
     if (allowMissing && response.status === 404) return null
     const payload = await response.json()
     if (!response.ok || payload.success !== true) {
       // Do not log response bodies: credentials must never appear in CI logs.
-      throw new Error(`Cloudflare ${method} ${path} failed (HTTP ${response.status}). Check token permissions and R2 activation.`)
+      throw new Error(`Cloudflare GET ${path} failed (HTTP ${response.status}). Check token permissions and R2 activation.`)
     }
     return payload.result
   }
@@ -47,10 +46,11 @@ export async function provisionResources(env = process.env, request = fetch) {
     database = matches[0]
   }
   // Validate existing targets before creating either resource.
-  const bucket = await api(`r2/buckets/${bucketName}`, 'GET', undefined, true)
-  database ??= await api('d1/database', 'POST', { name })
+  const bucket = await api(`r2/buckets/${bucketName}`, true)
+  if (!database || !bucket || bucket.name !== bucketName || bucket.storage_class !== 'Standard') {
+    throw new Error('Require existing D1 and verified Standard R2 storage.')
+  }
   if (!/^[a-f0-9-]{36}$/i.test(database.uuid || '')) throw new Error('Cloudflare returned an invalid D1 UUID.')
-  if (!bucket) await api('r2/buckets', 'POST', { name: bucketName, storageClass: 'Standard' })
   return {
     NUXT_HUB_CLOUDFLARE_DATABASE_ID: database.uuid,
     NUXT_HUB_CLOUDFLARE_BUCKET_NAME: bucketName

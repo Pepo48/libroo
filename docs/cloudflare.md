@@ -1,5 +1,7 @@
 # Cloudflare deployment
 
+Review the [Free tier deployment controls](#free-tier-deployment-controls) first. Production requires existing D1 and private Standard R2 storage and the repository variable `GP_FREE_BUDGET_REVIEWED=true`.
+
 Follow the four steps below to deploy your private library without an email provider.
 
 1. [Complete the one time Cloudflare steps](#1-complete-the-one-time-cloudflare-steps)
@@ -141,7 +143,7 @@ choose if multiple matches exist. It then:
 
 No credentials are written to a local file or committed. The Cloudflare token is
 sent to GitHub as a secret through stdin. The existing deployment workflow reuses
-your D1 database, creates private R2 if needed, configures Access, migrates, and
+your D1 database, verifies existing Standard R2 storage, configures Access, migrates, and
 deploys. Follow the Actions link printed by the command.
 
 An existing GitHub Environment keeps its protection rules. Private repositories
@@ -311,7 +313,7 @@ The lifecycle is:
 1. A same-repository pull request is opened, synchronized, or reopened.
 2. `.github/workflows/preview-cloudflare.yml` checks the concurrent-preview ceiling.
 3. The workflow creates or updates `libroo-preview-pr-<number>` as a Cloudflare Access application for the exact `workers.dev` hostname and attaches the configured reusable policy.
-4. It idempotently creates the per-PR D1 database and R2 bucket.
+4. It verifies that the isolated per-PR D1 database and R2 bucket already exist.
 5. It builds the Worker with the Access audience and captured D1 ID, validates the generated bindings, applies migrations to that isolated database, and optionally loads synthetic fixtures.
 6. It syncs only the preview Better Auth secret and deploys the Worker.
 7. It registers a transient GitHub deployment and creates or updates a sticky PR comment with the Access-protected `workers.dev` URL and status.
@@ -395,7 +397,7 @@ Libroo's `server/middleware/preview-access.ts` is defense in depth behind Cloudf
 
 One open same-repository PR consumes one Access application, one Worker, one D1 database, and one R2 bucket. The expected steady state is therefore one complete resource set per open same-repository PR.
 
-Set `PREVIEW_CONCURRENT_LIMIT` as a variable on the `preview` GitHub Environment to lower or raise the D1/R2 ceiling; the default workflow value is `10`. Before creating anything, the deploy workflow counts existing `libroo-preview-` D1 databases and R2 buckets. It fails with a remediation message when either resource type would exceed the ceiling. Updating an already-provisioned PR remains allowed at the ceiling. Workers and Access applications are not independently counted by this gate; close cleanup and the orphan sweep inventory all four resource types so incomplete or leaked sets are still removed.
+Preview deployments require the repository variable `GP_EXISTING_PREVIEWS=true`. The preview environment accepts `PREVIEW_CONCURRENT_LIMIT` of 1 or 2 and defaults to 2. Missing resources or inventory above the ceiling block deployment. Verify cleanup before enabling previews.
 
 Current Cloudflare allowances should be checked before changing the ceiling:
 
@@ -457,7 +459,7 @@ Production Environment secrets:
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Wrangler deploy, D1 migration, R2, and custom-domain route access. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account for Wrangler. |
-| `NUXT_HUB_CLOUDFLARE_DATABASE_ID` | Optional: pin an existing production D1 UUID; otherwise discovered or created by name. |
+| `NUXT_HUB_CLOUDFLARE_DATABASE_ID` | Optional: pin an existing production D1 UUID; otherwise discovered by name. |
 | `NUXT_HUB_CLOUDFLARE_BUCKET_NAME` | Optional: existing production bucket name; defaults to `libroo-production`. |
 | `NUXT_BETTER_AUTH_SECRET` | Hosted auth secret. |
 | `NUXT_OIDC_CLIENT_SECRET` | OIDC client secret when `NUXT_PUBLIC_OIDC_ENABLED=true`. |
@@ -552,7 +554,7 @@ without Turnstile, set the `production` Environment variable
 
 The deployment runs `scripts/production/provision-resources.mjs` before building.
 It finds D1 `libroo-production` by name or validates an explicitly pinned UUID,
-then creates missing D1 and R2 resources. New buckets use Standard storage.
+then verifies the existing Standard R2 bucket. Missing resources stop deployment.
 Bindings are passed directly to the build; provisioning preserves existing data
 and does not import data or run migrations.
 
@@ -828,3 +830,11 @@ then deploy. The workflow passes it to Wrangler as `placement.region`. Check
 provider cooldown. This is a latency hint. The catalog can still reject the
 outbound IP, and the placement header only identifies where the Worker ran.
 See [Cloudflare Worker placement](https://developers.cloudflare.com/workers/configuration/placement/).
+
+## Free tier deployment controls
+
+Before enabling deployment, check the account plan, current usage, private Standard R2 class, existing bucket contents under 250 MB, and the one-to-one pairing of D1 and R2. Keep the existing D1 history across redeployments. Account administrators must prevent other writers and new paid bindings. Repository variable GP_FREE_BUDGET_REVIEWED=true permits production jobs after review. Keep GP_EXISTING_PREVIEWS unset unless cleanup and both pre-existing resources have been verified. New resources require a separate review. Never recycle preview databases within the billing period to bypass quota.
+
+Migration 0025 creates a single reservation row per database. Each environment allows 4,000 puts and list pages combined and 12,000 gets per UTC day. Uploads are limited to 2 MiB each and 2 GB cumulative including a 250 MB initial allowance for existing data. Deletes remain available without releasing credit. The counter deliberately overcounts failed writes. Each attempted reservation uses D1 capacity. A missing row or unavailable database blocks the protected calls. These controls cover the application storage provider only.
+
+Test the storage-budget suites and the production and preview validators before deployment. Back up D1, current Worker version and bindings first. Check one authenticated cover read and the reservation delta after release. For rollback, restrict traffic before restoring the previous Worker, keep the additive table and counters, and do not re-enable unrestricted uploads. A full database restore can rewind counters and requires reconciliation.

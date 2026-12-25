@@ -2,6 +2,9 @@ import { Effect, Result } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { StorageError, StorageService } from '../../../../../server/services/storage.service'
 
+const budget = vi.hoisted(() => vi.fn())
+vi.mock('@nuxthub/db', () => ({ db: { all: budget } }))
+
 const blobMock = vi.hoisted(() => ({
   put: vi.fn(),
   get: vi.fn(),
@@ -23,6 +26,7 @@ describe('StorageServiceCloudflareLive', () => {
   const octetFixture = Buffer.from([0x00, 0x01, 0x02, 0x03])
 
   beforeEach(() => {
+    budget.mockReset().mockResolvedValue([{ id: 1 }])
     blobMock.put.mockReset()
     blobMock.get.mockReset()
     blobMock.delete.mockReset()
@@ -202,6 +206,25 @@ describe('StorageServiceCloudflareLive', () => {
 
       expect(blobMock.delete).toHaveBeenCalledWith('docs/blob.txt')
     })
+  })
+
+  it('blocks reads, writes and list on denial or DB outage', async () => {
+    budget.mockResolvedValue([]).mockRejectedValueOnce(new Error('offline'))
+    await expect(run(Effect.flatMap(StorageService, s => s.get('x')))).rejects.toThrow()
+    await expect(run(Effect.flatMap(StorageService, s => s.put('x', jpegFixture)))).rejects.toThrow()
+    await expect(run(Effect.flatMap(StorageService, s => s.putCoverImage('x', jpegFixture)))).rejects.toThrow()
+    await expect(run(Effect.flatMap(StorageService, s => s.list()))).rejects.toThrow()
+    expect(blobMock.put).not.toHaveBeenCalled()
+    expect(blobMock.get).not.toHaveBeenCalled()
+    expect(blobMock.list).not.toHaveBeenCalled()
+  })
+
+  it('reserves every page and stops before an unbudgeted page', async () => {
+    budget.mockResolvedValueOnce([{ id: 1 }]).mockResolvedValueOnce([])
+    blobMock.list.mockResolvedValueOnce({ blobs: [], cursor: 'next' })
+    await expect(run(Effect.flatMap(StorageService, s => s.getUsage()))).rejects.toThrow()
+    expect(budget).toHaveBeenCalledTimes(2)
+    expect(blobMock.list).toHaveBeenCalledTimes(1)
   })
 
   function run<A, E>(effect: Effect.Effect<A, E, StorageService>) {

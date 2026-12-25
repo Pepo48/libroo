@@ -15,7 +15,7 @@ function mockApi(responses: Response[]) {
 
 describe('production resource provisioning', () => {
   it('reuses existing resources without mutation', async () => {
-    const request = mockApi([ok([{ name: 'libroo-production', uuid }]), ok({ name: 'libroo-production' })])
+    const request = mockApi([ok([{ name: 'libroo-production', uuid }]), ok({ name: 'libroo-production', storage_class: 'Standard' })])
     expect(await provisionResources(env, request)).toEqual({
       NUXT_HUB_CLOUDFLARE_DATABASE_ID: uuid,
       NUXT_HUB_CLOUDFLARE_BUCKET_NAME: 'libroo-production'
@@ -23,22 +23,20 @@ describe('production resource provisioning', () => {
     expect(request).toHaveBeenCalledTimes(2)
   })
 
-  it('creates only the missing bucket with Standard storage', async () => {
+  it.each([null, {}, { name: 'libroo-production', storage_class: 'InfrequentAccess' }])('refuses missing or unverified storage %j', async (bucket) => {
     const request = mockApi([
       ok([{ name: 'libroo-production', uuid }]),
-      new Response('', { status: 404 }), ok({})
+      bucket ? ok(bucket) : new Response('', { status: 404 })
     ])
-    await provisionResources(env, request)
-    expect(request.mock.calls.at(-1)).toEqual([
-      expect.stringContaining('/r2/buckets'),
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'libroo-production', storageClass: 'Standard' }) })
-    ])
+    await expect(provisionResources(env, request)).rejects.toThrow('verified Standard')
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ method: 'GET' }))
   })
 
-  it('creates both resources on an empty account', async () => {
-    const request = mockApi([ok([]), new Response('', { status: 404 }), ok({ uuid }), ok({})])
-    expect((await provisionResources(env, request)).NUXT_HUB_CLOUDFLARE_DATABASE_ID).toBe(uuid)
-    expect(request).toHaveBeenCalledTimes(4)
+  it('never creates resources on an empty account', async () => {
+    const request = mockApi([ok([]), new Response('', { status: 404 })])
+    await expect(provisionResources(env, request)).rejects.toThrow('existing D1')
+    expect(request).toHaveBeenCalledTimes(2)
   })
 
   it('refuses a pinned database from another environment before creating anything', async () => {

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   deploy-preview:
     name: Deploy PR preview
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && vars.GP_EXISTING_PREVIEWS == 'true'
     runs-on: ubuntu-latest
     environment: preview
     permissions:
@@ -27,7 +27,7 @@ jobs:
       NUXT_BETTER_AUTH_SECRET: ${{ secrets.NUXT_BETTER_AUTH_SECRET }}
       NUXT_OPEN_LIBRARY_CONTACT_EMAIL: ${{ secrets.NUXT_OPEN_LIBRARY_CONTACT_EMAIL }}
       NUXT_CLOUDFLARE_ACCESS_TEAM_DOMAIN: ${{ vars.CLOUDFLARE_ACCESS_TEAM_DOMAIN }}
-      PREVIEW_CONCURRENT_LIMIT: ${{ vars.PREVIEW_CONCURRENT_LIMIT || '10' }}
+      PREVIEW_CONCURRENT_LIMIT: ${{ vars.PREVIEW_CONCURRENT_LIMIT || '2' }}
       PREVIEW_SEED_ENABLED: ${{ vars.PREVIEW_SEED_ENABLED || 'false' }}
       NUXT_PUBLIC_PASSKEYS_ENABLED: ${{ vars.NUXT_PUBLIC_PASSKEYS_ENABLED || 'false' }}
       NUXT_CLOUDFLARE_PREVIEW: 'true'
@@ -95,12 +95,15 @@ jobs:
           echo "url=${preview_url}" >> "${GITHUB_OUTPUT}"
           echo "NUXT_BETTER_AUTH_URL=${preview_url}" >> "${GITHUB_ENV}"
 
+      - name: Check existing storage budget
+        run: node scripts/storage-preflight.mjs
+
       - name: Enforce preview resource ceiling
         id: resources
         run: |
           set -euo pipefail
-          if ! [[ "${PREVIEW_CONCURRENT_LIMIT}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "PREVIEW_CONCURRENT_LIMIT must be a positive integer; got '${PREVIEW_CONCURRENT_LIMIT}'."
+          if ! [[ "${PREVIEW_CONCURRENT_LIMIT}" =~ ^[12]$ ]]; then
+            echo "PREVIEW_CONCURRENT_LIMIT must be 1 or 2; got '${PREVIEW_CONCURRENT_LIMIT}'."
             exit 1
           fi
 
@@ -130,16 +133,14 @@ jobs:
             fi
           done
 
-          if [[ "${d1_exists}" == "false" && "${d1_count}" -ge "${PREVIEW_CONCURRENT_LIMIT}" ]]; then
-            echo "Preview D1 ceiling reached: ${d1_count}/${PREVIEW_CONCURRENT_LIMIT} databases already exist."
-            echo "Close stale PR previews, run the sweep workflow, or raise PREVIEW_CONCURRENT_LIMIT in the preview environment."
+          if [[ "${d1_exists}" != true || "${r2_exists}" != true ||
+                "${d1_count}" -gt "${PREVIEW_CONCURRENT_LIMIT}" || "${r2_count}" -gt "${PREVIEW_CONCURRENT_LIMIT}" ||
+                "${#r2_buckets[@]}" -gt 3 ]]; then
+            echo "Require existing preview resources within budget"
             exit 1
           fi
-          if [[ "${r2_exists}" == "false" && "${r2_count}" -ge "${PREVIEW_CONCURRENT_LIMIT}" ]]; then
-            echo "Preview R2 ceiling reached: ${r2_count}/${PREVIEW_CONCURRENT_LIMIT} buckets already exist."
-            echo "Close stale PR previews, run the sweep workflow, or raise PREVIEW_CONCURRENT_LIMIT in the preview environment."
-            exit 1
-          fi
+          node -e 'const list = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
+            if (!Array.isArray(list) || list.length > 8) process.exit(1)' "${RUNNER_TEMP}/d1.json"
 
           echo "D1 previews: ${d1_count}/${PREVIEW_CONCURRENT_LIMIT}"
           echo "R2 previews: ${r2_count}/${PREVIEW_CONCURRENT_LIMIT}"
@@ -193,7 +194,7 @@ jobs:
               description: 'Provisioning isolated Cloudflare preview resources'
             })
 
-      - name: Provision preview D1 database
+      - name: Verify existing preview D1 database
         id: d1
         run: |
           set -euo pipefail
@@ -206,41 +207,22 @@ jobs:
           ' "${RUNNER_TEMP}/d1-before.json" "${d1_name}")"
 
           if [[ -z "${database_id}" ]]; then
-            create_output="$(pnpm --silent exec wrangler d1 create "${d1_name}" 2>&1)" || {
-              if [[ "${create_output}" != *"already exists"* ]]; then
-                echo "${create_output}"
-                exit 1
-              fi
-            }
-            echo "${create_output}"
-            pnpm --silent exec wrangler d1 list --json > "${RUNNER_TEMP}/d1-after.json"
-            database_id="$(node -e '
-              const databases = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
-              const database = databases.find(item => item.name === process.argv[2])
-              if (!database) process.exit(1)
-              process.stdout.write(database.uuid)
-            ' "${RUNNER_TEMP}/d1-after.json" "${d1_name}")"
-          else
-            echo "D1 database ${d1_name} already exists."
+            echo "Preview D1 absent"
+            exit 1
           fi
 
           echo "database_id=${database_id}" >> "${GITHUB_OUTPUT}"
           echo "NUXT_HUB_CLOUDFLARE_DATABASE_ID=${database_id}" >> "${GITHUB_ENV}"
 
-      - name: Provision preview R2 bucket
+      - name: Verify existing preview R2 bucket
         run: |
           set -euo pipefail
           NO_COLOR=1 pnpm --silent exec wrangler r2 bucket list > "${RUNNER_TEMP}/r2-before.txt"
           if sed -n 's/^name:[[:space:]]*//p' "${RUNNER_TEMP}/r2-before.txt" | grep -Fxq "${NUXT_HUB_CLOUDFLARE_BUCKET_NAME}"; then
             echo "R2 bucket ${NUXT_HUB_CLOUDFLARE_BUCKET_NAME} already exists."
           else
-            create_output="$(pnpm --silent exec wrangler r2 bucket create "${NUXT_HUB_CLOUDFLARE_BUCKET_NAME}" 2>&1)" || {
-              if [[ "${create_output}" != *"already exists"* ]]; then
-                echo "${create_output}"
-                exit 1
-              fi
-            }
-            echo "${create_output}"
+            echo "Preview R2 absent"
+            exit 1
           fi
 
       - name: Load canonical preview runtime values
